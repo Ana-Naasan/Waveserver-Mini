@@ -7,6 +7,8 @@
 static conn_t conns[MAX_CONNS];
 static int client_socket;
 
+conn_t *find_connection_by_name(const char *name);
+
 void initialize_connections()
 {
     memset(conns, 0, sizeof(conns));
@@ -36,6 +38,51 @@ bool get_port_info(uint8_t port_id, port_t *out)
     }
 
     memcpy(out, resp.payload, sizeof(*out));
+    return true;
+}
+
+bool switch_standby(const char *name, uint8_t expected_line, uint8_t standby,
+                    unsigned long long (*epoch)(void))
+{
+    if (name == NULL || epoch == NULL || standby < 1 || standby > MAX_LINE_PORTS)
+        return false;
+
+    /* Capture identity and revision before remote lookups; never keep a pointer
+       across the calls, since another operation may have changed the table. */
+    unsigned long long revision = epoch();
+    conn_t *conn = find_connection_by_name(name);
+    if (conn == NULL || conn->line_port != expected_line || conn->client_port < 1 ||
+        conn->client_port > MAX_PORT_NUM || expected_line < 1 || expected_line > MAX_LINE_PORTS ||
+        standby == expected_line)
+        return false;
+
+    uint8_t client_port = conn->client_port;
+    char saved_name[MAX_CONN_NAME_CHARACTER];
+    memcpy(saved_name, conn->conn_name, sizeof(saved_name));
+
+    port_t client_info = {0};
+    port_t standby_info = {0};
+    if (!get_port_info(client_port, &client_info) ||
+        !get_port_info(standby, &standby_info))
+        return false;
+
+    if (epoch() != revision)
+        return false;
+
+    if (!client_info.admin_enabled || client_info.fault_active ||
+        client_info.operational_state != PORT_UP ||
+        !standby_info.admin_enabled || standby_info.fault_active ||
+        standby_info.operational_state != PORT_UP)
+        return false;
+
+    /* Revalidate all binding fields immediately before the single publication. */
+    conn = find_connection_by_name(saved_name);
+    if (conn == NULL || conn->client_port != client_port ||
+        conn->line_port != expected_line || epoch() != revision)
+        return false;
+
+    conn->line_port = standby;
+    conn->operational_state = CONN_UP;
     return true;
 }
 
